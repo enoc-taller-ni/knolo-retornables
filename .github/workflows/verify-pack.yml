@@ -1,0 +1,50 @@
+name: Verify the crate deposit pack
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '20'
+          package-manager-cache: false
+
+      - name: Check the deposit amounts against the ledger
+        run: node scripts/test-business.mjs
+
+      - name: Rebuild and compare with the published image
+        run: |
+          git show HEAD:dist/pins.json > "$RUNNER_TEMP/published-pins.json"
+          node scripts/build-local.mjs
+          git diff --exit-code HEAD -- dist/files.v5
+          # Only the build timestamp may differ.
+          jq --slurp --exit-status \
+            'map(del(.scopes.files.builtAt)) | length == 2 and .[0] == .[1]' \
+            "$RUNNER_TEMP/published-pins.json" dist/pins.json
+
+      - name: Replay both receipts and compare their citations
+        run: |
+          for example in valid-return over-return; do
+            bundle="receipts/$example.bundle.json"
+            npx --yes @knolo/cli@6.2.11 receipt verify "$bundle" --pack dist/files.v5 \
+              | jq --exit-status '.ok == true and .decision == "allow" and .integrity == "record-and-replay"'
+            npx --yes @knolo/cli@6.2.11 receipt cite "$bundle" --pack dist/files.v5 \
+              > "$RUNNER_TEMP/$example.cite.json"
+            jq --slurp --exit-status 'length == 2 and .[0] == .[1]' \
+              "receipts/$example.cite.json" "$RUNNER_TEMP/$example.cite.json"
+          done
